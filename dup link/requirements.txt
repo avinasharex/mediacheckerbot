@@ -1,0 +1,3 @@
+python-telegram-bot[ext]==21.10
+aiosqlite
+python-dotenv
