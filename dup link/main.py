@@ -3,7 +3,7 @@ import logging
 import re
 import asyncio
 from datetime import datetime, timedelta
-from telegram import Update, ChatMember
+from telegram import Update, ChatMember, BotCommand
 from telegram.ext import (
     Application, CommandHandler, MessageHandler, 
     filters, ContextTypes
@@ -97,10 +97,30 @@ async def update_user_activity(chat_id: int, user_id: int, username: str):
 # ========== COMMANDS ==========
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 Bot is ready!\n\n"
-        "Admin commands available.\n"
-        "Add me as admin in group for full features."
+        "👋 **Bot is ready!**\n\n"
+        "• Add me as **Admin** in your group for full features.\n"
+        "• Type `/help` to see all available commands.",
+        parse_mode="Markdown"
     )
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    help_text = (
+        "🤖 **All Bot Commands**\n\n"
+        "📌 **General & Stats:**\n"
+        "• `/start` — Check if bot is active\n"
+        "• `/help` — Show this command list\n"
+        "• `/stats` — Total media statistics\n"
+        "• `/weekstats` — Media stats for last 7 days\n"
+        "• `/monthstats` — Media stats for last 30 days\n\n"
+        "👮‍♂️ **Admin Commands:**\n"
+        "• `/dupmed` — Toggle duplicate media removal (ON/OFF)\n"
+        "• `/duplink` — Toggle duplicate link removal (ON/OFF)\n"
+        "• `/alldup` — Toggle both media & link duplicate removal\n"
+        "• `/inac <days>` — List users inactive for X days\n"
+        "• `/inac warn <days>` — Mention & warn inactive users\n"
+        "• `/inac ban <days>` — Remove inactive users from group"
+    )
+    await update.message.reply_text(help_text, parse_mode="Markdown")
 
 async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
@@ -238,19 +258,16 @@ async def inac(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with aiosqlite.connect(DB_NAME) as db:
             for user_id, username, _ in rows:
                 try:
-                    # Check if target user is an admin/owner (skip admins)
                     member = await context.bot.get_chat_member(chat_id, user_id)
                     if member.status in [ChatMember.ADMINISTRATOR, ChatMember.OWNER]:
                         continue
                     
-                    # Ban and immediately unban = Kick/Remove from group (allows rejoining via link)
                     await context.bot.ban_chat_member(chat_id, user_id)
                     await context.bot.unban_chat_member(chat_id, user_id)
                     
-                    # Remove user from database tracking
                     await db.execute("DELETE FROM users WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
                     removed_count += 1
-                    await asyncio.sleep(0.3)  # Avoid Telegram flood limits
+                    await asyncio.sleep(0.3)
                 except Exception as e:
                     logger.error(f"Failed to remove {user_id}: {e}")
                     failed_count += 1
@@ -394,11 +411,26 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ========== MAIN ==========
 async def post_init(app: Application):
     await init_db()
+    
+    # Register command menu for '/' autocomplete in Telegram
+    commands = [
+        BotCommand("start", "Start the bot"),
+        BotCommand("help", "Show all commands list"),
+        BotCommand("stats", "Total media statistics"),
+        BotCommand("weekstats", "Last 7 days media stats"),
+        BotCommand("monthstats", "Last 30 days media stats"),
+        BotCommand("inac", "Check, warn, or ban inactive users (Admin)"),
+        BotCommand("dupmed", "Toggle duplicate media removal (Admin)"),
+        BotCommand("duplink", "Toggle duplicate link removal (Admin)"),
+        BotCommand("alldup", "Toggle both media & link removal (Admin)"),
+    ]
+    await app.bot.set_my_commands(commands)
 
 def main():
     app = Application.builder().token(TOKEN).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("weekstats", weekstats))
     app.add_handler(CommandHandler("monthstats", monthstats))
