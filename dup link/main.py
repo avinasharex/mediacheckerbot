@@ -77,8 +77,11 @@ async def auto_delete_message(message, delay: int = 2):
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
-    member = await context.bot.get_chat_member(chat_id, user_id)
-    return member.status in [ChatMember.ADMINISTRATOR, ChatMember.OWNER]
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        return member.status in [ChatMember.ADMINISTRATOR, ChatMember.OWNER]
+    except Exception:
+        return False
 
 async def update_user_activity(chat_id: int, user_id: int, username: str):
     async with aiosqlite.connect(DB_NAME) as db:
@@ -162,13 +165,27 @@ async def inac(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     if not context.args:
-        await update.message.reply_text("Usage: /inac <days>")
+        await update.message.reply_text(
+            "Usage:\n"
+            "• `/inac <days>` — List inactive users\n"
+            "• `/inac warn <days>` — Warn inactive users\n"
+            "• `/inac ban <days>` — Remove inactive users",
+            parse_mode="Markdown"
+        )
         return
     
+    action = "list"
     try:
-        days = int(context.args[0])
+        if context.args[0].lower() in ["warn", "ban"]:
+            action = context.args[0].lower()
+            if len(context.args) < 2:
+                await update.message.reply_text(f"Usage: `/inac {action} <days>`", parse_mode="Markdown")
+                return
+            days = int(context.args[1])
+        else:
+            days = int(context.args[0])
     except ValueError:
-        await update.message.reply_text("Please give number of days.")
+        await update.message.reply_text("Please provide a valid number of days.")
         return
     
     chat_id = update.effective_chat.id
@@ -184,13 +201,67 @@ async def inac(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not rows:
         await update.message.reply_text(f"No users inactive for {days}+ days.")
         return
-    
-    text = f"👻 Users inactive for {days}+ days:\n\n"
-    for user_id, username, last in rows[:50]:
-        name = f"@{username}" if username else f"ID:{user_id}"
-        text += f"• {name}\n"
-    
-    await update.message.reply_text(text)
+
+    # 1. LIST MODE
+    if action == "list":
+        text = f"👻 Users inactive for {days}+ days:\n\n"
+        for user_id, username, last in rows[:50]:
+            name = f"@{username}" if username else f"ID:{user_id}"
+            text += f"• {name}\n"
+        await update.message.reply_text(text)
+
+    # 2. WARN MODE
+    elif action == "warn":
+        mentions = []
+        for user_id, username, _ in rows[:50]:
+            if username:
+                mentions.append(f"@{username}")
+            else:
+                mentions.append(f'<a href="tg://user?id={user_id}">User ({user_id})</a>')
+        
+        mention_text = " ".join(mentions)
+        warn_text = (
+            f"⚠️ <b>Inactivity Warning!</b>\n\n"
+            f"The following users have been inactive for <b>{days}+ days</b>:\n"
+            f"{mention_text}\n\n"
+            f"Please stay active in the group to avoid removal!"
+        )
+        await update.message.reply_text(warn_text, parse_mode="HTML")
+
+    # 3. BAN (REMOVE) MODE
+    elif action == "ban":
+        removed_count = 0
+        failed_count = 0
+        
+        status_msg = await update.message.reply_text(f"⏳ Removing users inactive for {days}+ days...")
+        
+        async with aiosqlite.connect(DB_NAME) as db:
+            for user_id, username, _ in rows:
+                try:
+                    # Check if target user is an admin/owner (skip admins)
+                    member = await context.bot.get_chat_member(chat_id, user_id)
+                    if member.status in [ChatMember.ADMINISTRATOR, ChatMember.OWNER]:
+                        continue
+                    
+                    # Ban and immediately unban = Kick/Remove from group (allows rejoining via link)
+                    await context.bot.ban_chat_member(chat_id, user_id)
+                    await context.bot.unban_chat_member(chat_id, user_id)
+                    
+                    # Remove user from database tracking
+                    await db.execute("DELETE FROM users WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+                    removed_count += 1
+                    await asyncio.sleep(0.3)  # Avoid Telegram flood limits
+                except Exception as e:
+                    logger.error(f"Failed to remove {user_id}: {e}")
+                    failed_count += 1
+            await db.commit()
+        
+        await status_msg.edit_text(
+            f"✅ <b>Cleanup Complete!</b>\n\n"
+            f"• Removed: <b>{removed_count}</b> users\n"
+            f"• Failed/Skipped: <b>{failed_count}</b> users",
+            parse_mode="HTML"
+        )
 
 async def toggle_dup(update: Update, context: ContextTypes.DEFAULT_TYPE, field: str):
     if not await is_admin(update, context):
@@ -226,7 +297,7 @@ async def alldup(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ========== MEDIA & LINK HANDLER ==========
 async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
-    if not message or not message.chat:
+    if not message or not message.chat or not message.from_user:
         return
     
     chat_id = message.chat.id
