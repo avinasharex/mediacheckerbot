@@ -1,6 +1,7 @@
 import os
 import logging
 import re
+import asyncio
 from datetime import datetime, timedelta
 from telegram import Update, ChatMember
 from telegram.ext import (
@@ -66,6 +67,13 @@ async def init_db():
         await db.commit()
 
 # ========== HELPER FUNCTIONS ==========
+async def auto_delete_message(message, delay: int = 2):
+    await asyncio.sleep(delay)
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
 async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
@@ -159,7 +167,7 @@ async def inac(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     try:
         days = int(context.args[0])
-    except:
+    except ValueError:
         await update.message.reply_text("Please give number of days.")
         return
     
@@ -235,8 +243,6 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Handle media
     media = None
     media_type = None
-    file_unique_id = None
-    file_id = None
     
     if message.photo:
         media = message.photo[-1]
@@ -270,14 +276,14 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     ''', (chat_id, file_unique_id, file_id, media_type, user.id, user.username, message.message_id))
                     await db.commit()
                 except aiosqlite.IntegrityError:
-                    # Duplicate found
                     try:
                         await message.delete()
-                        await context.bot.send_message(
+                        warn_msg = await context.bot.send_message(
                             chat_id,
                             f"⚠️ Duplicate {media_type} removed"
                         )
-                    except:
+                        asyncio.create_task(auto_delete_message(warn_msg, 2))
+                    except Exception:
                         pass
                     return
         else:
@@ -305,8 +311,12 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     except aiosqlite.IntegrityError:
                         try:
                             await message.delete()
-                            await context.bot.send_message(chat_id, "⚠️ Duplicate link removed")
-                        except:
+                            warn_msg = await context.bot.send_message(
+                                chat_id, 
+                                "⚠️ Duplicate link removed"
+                            )
+                            asyncio.create_task(auto_delete_message(warn_msg, 2))
+                        except Exception:
                             pass
                         return
 
@@ -337,5 +347,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    import asyncio
-    asyncio.run(main())
