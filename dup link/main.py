@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta
 from telegram import Update, ChatMember
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler,
+    Application, CommandHandler, MessageHandler, 
     ChatMemberHandler, filters, ContextTypes
 )
 from dotenv import load_dotenv
@@ -88,7 +88,7 @@ async def update_member(chat_id: int, user):
 async def update_last_media(chat_id: int, user_id: int):
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute('''
-            UPDATE users SET last_media = ?
+            UPDATE users SET last_media = ? 
             WHERE chat_id = ? AND user_id = ?
         ''', (datetime.now(), chat_id, user_id))
         await db.commit()
@@ -113,11 +113,11 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id,)
         ) as cursor:
             rows = await cursor.fetchall()
-
+    
     if not rows:
         await update.message.reply_text("No media stats yet.")
         return
-
+    
     text = "📊 **Media Statistics**\n\n"
     total = 0
     for media_type, count in rows:
@@ -135,7 +135,7 @@ async def weekstats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id, week_ago)
         ) as cursor:
             rows = await cursor.fetchall()
-
+    
     text = "📊 **Weekly Media Stats**\n\n"
     if not rows:
         text += "No media this week."
@@ -153,7 +153,7 @@ async def monthstats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (chat_id, month_ago)
         ) as cursor:
             rows = await cursor.fetchall()
-
+    
     text = "📊 **Monthly Media Stats**\n\n"
     if not rows:
         text += "No media this month."
@@ -201,54 +201,59 @@ async def inac(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     async with aiosqlite.connect(DB_NAME) as db:
         async with db.execute('''
-            SELECT user_id, username, full_name, last_media
-            FROM users
-            WHERE chat_id = ?
-            AND (last_media IS NULL OR last_media < ?)
+            SELECT user_id, username, full_name, joined_date 
+            FROM users 
+            WHERE chat_id = ? 
+            AND joined_date < ?
+            AND last_media IS NULL
         ''', (chat_id, cutoff)) as cursor:
             rows = await cursor.fetchall()
 
     if not rows:
-        await update.message.reply_text(f"No users inactive for {days}+ days.")
+        await update.message.reply_text(f"No users found who joined {days}+ days ago and never shared media/links.")
         return
 
     if action == "list":
-        text = f"👻 Inactive users ({days}+ days without media):\n\n"
-        for user_id, username, full_name, last_media in rows[:60]:
+        text = f"👻 Users who joined {days}+ days ago & never shared media/links:\n\n"
+        for user_id, username, full_name, joined_date in rows[:60]:
             name = f"@{username}" if username else (full_name or f"ID:{user_id}")
-            last = str(last_media) if last_media else "Never"
-            text += f"• {name} | Last media: {last}\n"
+            text += f"• {name} | Joined: {joined_date}\n"
         await update.message.reply_text(text)
         return
 
+    if action == "warn":
+        count = len(rows)
+        warning_msg = (
+            f"**INACTIVITY WARNING** ⚠️\n\n"
+            f"You joined this group **{days}+ days** ago and haven't shared any photos, videos, documents or links yet.\n\n"
+            f"To stay active in this community, please share relevant content.\n\n"
+            f"Continued inactivity may result in removal from the group.\n\n"
+            f"📝 Total warned users: **{count}**\n"
+            f"✅ Warning sent to users who never shared media/links."
+        )
+        await update.message.reply_text(warning_msg, parse_mode="Markdown")
+        return
+
+    # Ban action
     success = 0
     failed = 0
 
-    for user_id, username, full_name, last_media in rows:
+    for user_id, username, full_name, joined_date in rows:
         try:
-            if action == "warn":
-                name = f"@{username}" if username else (full_name or "User")
-                await context.bot.send_message(
-                    chat_id,
-                    f"⚠️ {name}, aap {days} din se media nahi bhej rahe ho. Active raho warna remove kiya ja sakta hai."
-                )
-                success += 1
-
-            elif action == "ban":
-                await context.bot.ban_chat_member(chat_id, user_id)
-                await context.bot.unban_chat_member(chat_id, user_id)
-                success += 1
+            await context.bot.ban_chat_member(chat_id, user_id)
+            await context.bot.unban_chat_member(chat_id, user_id)
+            success += 1
         except Exception as e:
             failed += 1
-            logger.error(f"Error {action} {user_id}: {e}")
+            logger.error(f"Ban failed for {user_id}: {e}")
 
-    await update.message.reply_text(f"✅ {action.upper()} done\nSuccess: {success}\nFailed: {failed}")
+    await update.message.reply_text(f"✅ Ban completed\nSuccess: {success}\nFailed: {failed}")
 
 async def toggle_dup(update: Update, context: ContextTypes.DEFAULT_TYPE, field: str):
     if not await is_admin(update, context):
         await update.message.reply_text("Admin only.")
         return
-
+    
     chat_id = update.effective_chat.id
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(f'''
@@ -256,11 +261,11 @@ async def toggle_dup(update: Update, context: ContextTypes.DEFAULT_TYPE, field: 
             ON CONFLICT(chat_id) DO UPDATE SET {field} = 1 - {field}
         ''', (chat_id,))
         await db.commit()
-
+        
         async with db.execute(f"SELECT {field} FROM settings WHERE chat_id = ?", (chat_id,)) as cursor:
             row = await cursor.fetchone()
             status = "ON ✅" if row[0] else "OFF ❌"
-
+    
     await update.message.reply_text(f"{field} is now {status}")
 
 async def dupmed(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -280,14 +285,12 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
     if not message or not message.chat:
         return
-
+    
     chat_id = message.chat.id
     user = message.from_user
 
-    # Member + last media update
     await update_member(chat_id, user)
 
-    # Check settings
     async with aiosqlite.connect(DB_NAME) as db:
         async with db.execute("SELECT dup_media, dup_link FROM settings WHERE chat_id = ?", (chat_id,)) as cursor:
             row = await cursor.fetchone()
@@ -344,12 +347,13 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ''', (chat_id, file_unique_id, file_id, media_type, user.id, user.username, message.message_id))
                 await db.commit()
 
-    # Links
+    # Links handling
     if message.text or message.caption:
         text = message.text or message.caption or ""
         urls = re.findall(r'https?://\S+', text)
-
+        
         for url in urls:
+            await update_last_media(chat_id, user.id)  # link bhejne pe bhi active maano
             if dup_link:
                 async with aiosqlite.connect(DB_NAME) as db:
                     try:
@@ -392,7 +396,7 @@ async def post_init(app: Application):
 
 def main():
     app = Application.builder().token(TOKEN).post_init(post_init).build()
-
+    
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("weekstats", weekstats))
@@ -401,15 +405,15 @@ def main():
     app.add_handler(CommandHandler("dupmed", dupmed))
     app.add_handler(CommandHandler("duplink", duplink))
     app.add_handler(CommandHandler("alldup", alldup))
-
+    
     app.add_handler(MessageHandler(
-        filters.PHOTO | filters.VIDEO | filters.Document.ALL |
+        filters.PHOTO | filters.VIDEO | filters.Document.ALL | 
         filters.ANIMATION | filters.AUDIO | filters.VOICE | filters.TEXT,
         handle_media
     ))
-
+    
     app.add_handler(ChatMemberHandler(chat_member_handler, ChatMemberHandler.CHAT_MEMBER))
-
+    
     print("Bot started...")
     app.run_polling(allowed_updates=["message", "chat_member", "my_chat_member"])
 
